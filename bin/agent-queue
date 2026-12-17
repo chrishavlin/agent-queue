@@ -212,8 +212,8 @@ slugify() {
 }
 
 issue_deps() {
-  gh issue view "$1" --json body -q .body |
-    grep -iE '^[[:space:]]*depends on' | grep -oE '#[0-9]+' | tr -d '#' | sort -un || true
+  gh issue view "$1" --json body |
+    jq -L "$LIB_DIR" -r 'include "depends-on"; depends_on[]' || true
 }
 
 issue_labels() { gh issue view "$1" --json labels -q '.labels[].name'; }
@@ -539,7 +539,7 @@ while :; do
   while IFS=$'\t' read -r num prio from _; do
     ready+=("$num")
     PRIO_NOTE[$num]="$prio${from:+, from #$from}"
-  done < <(jq -r -f "$LIB_DIR/queue-order.jq" <<<"$ready_json")
+  done < <(jq -L "$LIB_DIR" -r -f "$LIB_DIR/queue-order.jq" <<<"$ready_json")
   READY_LABELS=()
   while IFS=$'\t' read -r num labels; do
     READY_LABELS[$num]=${labels//,/$'\n'}

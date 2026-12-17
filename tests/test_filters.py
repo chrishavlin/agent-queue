@@ -117,6 +117,46 @@ def test_depends_on_must_start_the_line() -> None:
     assert numbers(issues) == [2, 1]
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("Depends on #3", [3]),
+        ("- Depends on #3", [3]),
+        ("* depends on #3", [3]),
+        ("  + Depends on #3", [3]),
+        ("- [ ] Depends on #3", [3]),
+        ("- [x] Depends on #3", [3]),
+        ("**Depends on** #3", [3]),
+        ("**Depends on:** #3", [3]),
+        ("__Depends on__ #3", [3]),
+        ("*Depends on #3*", [3]),
+        ("- **Depends on #3**", [3]),
+        ("Intro\r\n\r\n- **Depends on** #12, #3 and #12\r\n- Depends on #4\r\n", [3, 4, 12]),
+        ("- This depends on #3", []),
+        ("**Note:** depends on #3", []),
+        ("Blocked by #3", []),
+        ("Depends on:\n- #3", []),
+        ("", []),
+        (None, []),
+    ],
+)
+def test_depends_on_formats(body: str | None, expected: list[int]) -> None:
+    result = subprocess.run(
+        ["jq", "-L", str(LIB), "-c", 'include "depends-on"; depends_on'],
+        input=json.dumps({"body": body}),
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == expected
+
+
+def test_bulleted_bold_dependency_passes_on_priority() -> None:
+    issues = [issue(1), issue(2, LOW), issue(3, HIGH, body="- **Depends on** #2")]
+    assert numbers(issues) == [2, 3, 1]
+
+
 def test_cycles_terminate_with_a_stable_order() -> None:
     issues = [
         issue(1, body="Depends on #2"),

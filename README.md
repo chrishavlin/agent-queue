@@ -48,6 +48,33 @@ agent-queue --issue 12
 `agent-queue --help` describes priorities and the environment variables. Logs go to `.agent-runs/`
 and worktrees to `.claude/worktrees/`, both in the project's main checkout and ignored by git.
 
+## Writing issues for the queue
+
+The queue takes its order from the issues, so write them with that in mind:
+
+- Put each dependency on a line starting with `Depends on #N`. The issue waits until #N has an
+  open PR or is closed, and its branch is stacked on that PR. The line can be a list item or have
+  the phrase in bold, but the `#N` must be on the same line. Every `#N` on the line counts.
+- Other wording (`Blocked by #N`) and GitHub's own sub-issue and dependency links are ignored.
+- If an issue depends on two others, stack one of those on the other. Unmerged PRs on separate
+  branches block it until one is merged.
+- Otherwise, issues run by priority label (`agents: priority high`, none, `agents: priority low`),
+  then by issue number.
+- Make each issue complete on its own: the agent sees only that issue, its comments and the code.
+- Add `agents: ready` last, once the whole set is written.
+
+The `queue-issues` skill does this for Claude Code: it writes new issues or fixes up existing
+ones, and shows you the order first. Link it on the machine where you write issues, using the path
+of your clone:
+
+```shell
+mkdir -p ~/.claude/skills
+ln -s ~/agent-queue/skills/queue-issues ~/.claude/skills/queue-issues
+```
+
+Then, in a project: `/queue-issues split the export work into issues` or
+`/queue-issues fix up #12 #13 #14`.
+
 ## Settings
 
 | Setting | Where | Meaning |

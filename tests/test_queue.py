@@ -231,7 +231,7 @@ def test_strangers_issues_are_skipped(box: Sandbox) -> None:
 
 @needs_linux
 def test_dry_run_changes_nothing_and_stacks(box: Sandbox) -> None:
-    box.issues(issue(1), issue(2, body="Depends on #1"))
+    box.issues(issue(1), issue(2, body="- **Depends on** #1"))
     before = box.state.read_text()
     code, out = box.run("--dry-run", cwd=box.repo / ".agent-queue")
     assert code == 0, out

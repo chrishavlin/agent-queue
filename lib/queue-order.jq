@@ -5,19 +5,18 @@
 # Priority: "agents: priority high" > none (medium) > "agents: priority low".
 # An issue also takes the highest priority of any listed issue that depends on it, directly
 # or through a chain. Ties run by issue number. Dependencies on issues not in the input are ignored.
+include "depends-on";
+
 def rank: {"low": 1, "medium": 2, "high": 3}[.];
 def own($i):
   [$i.labels[].name] as $l
   | if ($l | index("agents: priority high")) then "high"
     elif ($l | index("agents: priority low")) then "low"
     else "medium" end;
-def deps($i):
-  [($i.body // "") | split("\n")[] | select(test("^\\s*depends on"; "i")) | scan("#[0-9]+") | ltrimstr("#") | tonumber]
-  | unique;
 
 . as $issues
 | ($issues | map(.number)) as $nums
-| ($issues | map({key: (.number | tostring), value: deps(.)}) | from_entries) as $deps
+| ($issues | map({key: (.number | tostring), value: depends_on}) | from_entries) as $deps
 | ($issues | map({key: (.number | tostring), value: {prio: own(.), from: null}}) | from_entries) as $init
 # One pass per issue is enough for any chain; the fixed count also terminates on cycles.
 | reduce range(0; $issues | length) as $_ ($init;
