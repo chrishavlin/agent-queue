@@ -196,7 +196,9 @@ def test_full_run_opens_a_pr(box: Sandbox) -> None:
     allowed = args[args.index("--allowedTools") + 1 : args.index("--disallowedTools")]
     denied = args[args.index("--disallowedTools") + 1 :]
     assert "Bash(make *)" in allowed
-    assert "Bash(git push *)" in denied
+    assert "Bash(git restore *)" in allowed
+    for command in ("push", "checkout", "stash", "reset"):
+        assert f"Bash(git {command} *)" in denied
     for path in (f"{box.repo}/out", "/srv/project", "/srv/machine"):
         assert f"Read(/{path}/**)" in denied
     assert args[args.index("--model") + 1] == "opus"
