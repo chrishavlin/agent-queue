@@ -11,15 +11,16 @@ Install it once per machine. Each project carries only a small `.agent-queue/` f
 The queue runs on Linux and needs bash 4.4+, `git`, `gh` (logged in), `jq`, `claude`, `flock` and
 `timeout`.
 
+Clone this repository wherever you like, then run this from the root of the clone:
+
 ```shell
-git clone <this repository> ~/agent-queue
 mkdir -p ~/.local/bin ~/.config/agent-queue
-ln -s ~/agent-queue/bin/agent-queue ~/.local/bin/agent-queue
-cp ~/agent-queue/config.example.sh ~/.config/agent-queue/config.sh
+ln -s "$PWD/bin/agent-queue" ~/.local/bin/agent-queue
+cp config.example.sh ~/.config/agent-queue/config.sh
 ```
 
 Then set `ALLOWED_AUTHORS` in `~/.config/agent-queue/config.sh`. The queue does not run without it.
-To update, `git pull` in the clone.
+To update, `git pull` in the clone. If you move the clone, recreate the link.
 
 ## Add it to a project
 
@@ -64,12 +65,12 @@ The queue takes its order from the issues, so write them with that in mind:
 - Add `agents: ready` last, once the whole set is written.
 
 The `queue-issues` skill does this for Claude Code: it writes new issues or fixes up existing
-ones, and shows you the order first. Link it on the machine where you write issues, using the path
-of your clone:
+ones, and shows you the order first. On the machine where you write issues, link it
+from the root of the clone:
 
 ```shell
 mkdir -p ~/.claude/skills
-ln -s ~/agent-queue/skills/queue-issues ~/.claude/skills/queue-issues
+ln -s "$PWD/skills/queue-issues" ~/.claude/skills/queue-issues
 ```
 
 Then, in a project: `/queue-issues split the export work into issues` or
