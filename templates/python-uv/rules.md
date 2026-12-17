@@ -1,0 +1,7 @@
+## Project rules
+
+- You can use `uv run`, `uv sync`, `uv add`, `uv remove`, `uv lock` and `uv build`.
+- Run the tests you touched with `uv run --locked pytest -q --tb=short tests/<file>`.
+- If you add a dependency, use `uv add <pkg>` (or `uv add --dev <pkg>`), commit `pyproject.toml`
+  and `uv.lock` together, and give the reason in the handoff.
+- To check how a package works, read its source under `.venv/`.
