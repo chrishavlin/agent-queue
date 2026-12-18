@@ -231,11 +231,17 @@ def test_strangers_issues_are_skipped(box: Sandbox) -> None:
 
 @needs_linux
 def test_dry_run_changes_nothing_and_stacks(box: Sandbox) -> None:
-    box.issues(issue(1), issue(2, body="- **Depends on** #1"))
+    unqueued = issue(4) | {"labels": []}
+    box.issues(
+        issue(1), issue(2, body="- **Depends on** #1"), issue(3, body="Depends on #4"), unqueued
+    )
     before = box.state.read_text()
     code, out = box.run("--dry-run", cwd=box.repo / ".agent-queue")
     assert code == 0, out
     assert "agents/2-task-2 <- agents/1-task-1" in out
+    tree = "main\n└─ 1. #1 Task 1\n   └─ 2. #2 Task 2\n"
+    assert tree in out
+    assert "✗ #3 Task 3: waiting on #4, which is open with no PR" in out
     assert json.loads(box.state.read_text()) == json.loads(before)
     assert not (box.repo / ".agent-runs").exists()
 

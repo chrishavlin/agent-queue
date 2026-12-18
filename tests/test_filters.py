@@ -253,3 +253,62 @@ def test_ai_attribution(line: str, is_ai: bool) -> None:
     rest = run_jq("ai-attribution.jq", text, "-Rr", "--argjson", "matching", "false")
     assert matching == (f"{line}\n" if is_ai else "")
     assert rest == ("Subject\n\n" if is_ai else text)
+
+
+def graph(runs: list[dict[str, Any]], blocked: list[dict[str, Any]] | None = None) -> list[str]:
+    data = {"runs": runs, "blocked": blocked or []}
+    return run_jq("dry-run-graph.jq", json.dumps(data), "-r").splitlines()
+
+
+def planned(
+    number: int, base: str, prio: str = "medium", base_pr: str = "", also: list[int] | None = None
+) -> dict[str, Any]:
+    return {
+        "number": number,
+        "title": f"t{number}",
+        "prio": prio,
+        "branch": f"agents/{number}-t",
+        "base": base,
+        "base_pr": base_pr,
+        "also": also or [],
+    }
+
+
+def test_graph_hangs_stacked_runs_below_their_base() -> None:
+    runs = [
+        planned(1, "main", "high"),
+        planned(2, "agents/1-t", "high, from #3"),
+        planned(3, "agents/2-t", "high", also=[1]),
+        planned(4, "main", "low"),
+        planned(5, "agents/1-t"),
+    ]
+    assert graph(runs) == [
+        "Plan: 5 to run, 0 blocked",
+        "",
+        "main",
+        "├─ 1. #1 t1  [high]",
+        "│  ├─ 2. #2 t2  [high, from #3]",
+        "│  │  └─ 3. #3 t3  [high]  (also needs #1)",
+        "│  └─ 5. #5 t5",
+        "└─ 4. #4 t4  [low]",
+    ]
+
+
+def test_graph_roots_existing_pr_branches_and_lists_blocked() -> None:
+    runs = [planned(7, "agents/6-old", base_pr="20"), planned(8, "main")]
+    blocked = [{"number": 9, "title": "t9", "reason": "waiting on #6, which is queued"}]
+    assert graph(runs, blocked) == [
+        "Plan: 2 to run, 1 blocked",
+        "",
+        "agents/6-old  (PR #20)",
+        "└─ 1. #7 t7",
+        "main",
+        "└─ 2. #8 t8",
+        "",
+        "Blocked:",
+        "✗ #9 t9: waiting on #6, which is queued",
+    ]
+
+
+def test_graph_with_nothing_to_run() -> None:
+    assert graph([]) == ["Plan: 0 to run, 0 blocked", ""]

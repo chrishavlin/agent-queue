@@ -7,7 +7,8 @@
 #
 # Usage: agent-queue [--dry-run] [--limit N] [--issue N]
 #        agent-queue init --template NAME
-#   --dry-run   print the queue and the base each issue would get, change nothing
+#   --dry-run   print the queue and the base each issue would get, change nothing; then
+#               draw the plan as a tree of stacked branches on stdout
 #   --limit N   stop after N issues
 #   --issue N   only consider issue N (it still needs the "agents: ready" label)
 #   init        write starter .agent-queue/config.sh and rules.md into this checkout
@@ -198,8 +199,12 @@ declare -A PRIO_NOTE=()    # issue -> "high, from #N" for the dry-run output
 declare -A READY_LABELS=() # issue -> its labels, one per line
 CURRENT=""
 BASE=""
+BASE_PR=""   # the open PR that owns BASE, when it is not BASE_BRANCH
+ALSO_DEPS=() # the other open dependencies, already contained in BASE
 STACK_NOTE=""
 BLOCK_REASON=""
+DRY_RUNS="[]"
+declare -A DRY_BLOCKED=() # issue -> why it was last skipped
 OPEN_PRS="[]"
 
 # Runs filter lib/$1 on stdin with the author allowlist.
@@ -281,6 +286,8 @@ resolve_base() {
   local n=$1 d pr p q ok i
   local -a parents=() parent_prs=() parent_issues=()
   BASE=$BASE_BRANCH
+  BASE_PR=""
+  ALSO_DEPS=()
   STACK_NOTE=""
   BLOCK_REASON=""
   for d in $(issue_deps "$n"); do
@@ -303,6 +310,8 @@ resolve_base() {
     done
     if ((ok)); then
       BASE=$p
+      BASE_PR=${parent_prs[$i]}
+      ALSO_DEPS=("${parent_issues[@]:0:i}" "${parent_issues[@]:i+1}")
       STACK_NOTE="Stacked on #${parent_prs[$i]} (issue #${parent_issues[$i]}, branch \`$p\`)."
       return 0
     fi
@@ -346,6 +355,10 @@ process_issue() {
     log "    branch $branch <- $BASE${STACK_NOTE:+  ($STACK_NOTE)}"
     MADE[$n]="? $branch"
     BRANCH_BASE[$branch]=$BASE
+    DRY_RUNS=$(jq -c --argjson n "$n" --arg title "$title" --arg prio "${PRIO_NOTE[$n]:-medium}" \
+      --arg branch "$branch" --arg base "$BASE" --arg base_pr "${BASE_PR#\?}" \
+      '. + [{number: $n, $title, $prio, $branch, $base, $base_pr,
+             also: ($ARGS.positional | map(tonumber))}]' --args "${ALSO_DEPS[@]}" <<<"$DRY_RUNS")
     return 0
   fi
 
@@ -558,6 +571,7 @@ while :; do
       ((DRY_RUN)) || mark_blocked "$n" "$BLOCK_REASON"
     fi
     SEEN["blocked-$n"]=1
+    DRY_BLOCKED[$n]=$BLOCK_REASON
   done
   [[ -n $picked ]] || break
 
@@ -569,3 +583,14 @@ while :; do
 done
 
 log "done: $processed issue(s) processed"
+
+if ((DRY_RUN)); then
+  for n in "${!DRY_BLOCKED[@]}"; do
+    [[ -n ${SEEN[$n]:-} ]] || printf '%s\t%s\n' "$n" "${DRY_BLOCKED[$n]}"
+  done |
+    jq -Rn --argjson runs "$DRY_RUNS" --argjson ready "$ready_json" '
+      [inputs | split("\t") | (.[0] | tonumber) as $n
+       | {number: $n, title: (first($ready[] | select(.number == $n) | .title) // ""), reason: .[1]}]
+      | {runs: $runs, blocked: sort_by(.number)}' |
+    jq -r -f "$LIB_DIR/dry-run-graph.jq"
+fi
