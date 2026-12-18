@@ -251,6 +251,47 @@ def test_dry_run_changes_nothing_and_stacks(box: Sandbox) -> None:
 
 
 @needs_linux
+def test_dry_run_graph_prints_every_dependency(box: Sandbox) -> None:
+    closed = issue(5) | {"labels": [], "state": "CLOSED"}
+    unqueued = issue(4) | {"labels": []}
+    box.issues(
+        issue(1, body="Depends on #5"),
+        issue(2, body="Depends on #1"),
+        issue(3, body="Depends on #4"),
+        unqueued,
+        closed,
+    )
+    result = subprocess.run(
+        [box.command, "--dry-run", "--graph"],
+        cwd=box.repo,
+        env=box.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    graph = json.loads(result.stdout)
+    assert graph["version"] == 1
+    edges = {(e["source"], e["target"], e["kind"]) for e in graph["edges"]}
+    assert edges == {
+        ("#1", "main", "base"),
+        ("#1", "#5", "depends"),
+        ("#2", "#1", "base"),
+        ("#3", "#4", "waits"),
+    }
+    kinds = {n["id"]: (n["kind"], n.get("state")) for n in graph["nodes"]}
+    assert kinds["#3"] == ("blocked", None)
+    assert kinds["#4"] == ("dependency", "open")
+    assert kinds["#5"] == ("dependency", "closed")
+
+
+def test_graph_needs_dry_run(box: Sandbox) -> None:
+    code, out = box.run("--graph")
+    assert code == 2
+    assert "--graph needs --dry-run" in out
+
+
+@needs_linux
 def test_environment_overrides_config_and_adds_deny_paths(box: Sandbox) -> None:
     code, out = box.run(MODEL="haiku", DENY_PATHS="/srv/a:/srv/b", ALLOWED_AUTHORS="stranger")
     assert code == 0, out

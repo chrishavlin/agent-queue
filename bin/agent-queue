@@ -5,10 +5,12 @@
 #
 # Run it from inside the project's checkout. Linux only (init also works on macOS).
 #
-# Usage: agent-queue [--dry-run] [--limit N] [--issue N]
+# Usage: agent-queue [--dry-run [--graph]] [--limit N] [--issue N]
 #        agent-queue init --template NAME
 #   --dry-run   print the queue and the base each issue would get, change nothing; then
 #               draw the plan as a tree of stacked branches on stdout
+#   --graph     with --dry-run, print the plan as JSON instead of the tree: a networkx
+#               node-link graph, for viewers such as scripts/dag_viz.py
 #   --limit N   stop after N issues
 #   --issue N   only consider issue N (it still needs the "agents: ready" label)
 #   init        write starter .agent-queue/config.sh and rules.md into this checkout
@@ -66,6 +68,7 @@ init_project() {
 }
 
 DRY_RUN=0
+GRAPH=0
 LIMIT=0
 ONLY=""
 if [[ ${1:-} == init ]]; then
@@ -76,6 +79,7 @@ fi
 while (($#)); do
   case $1 in
     --dry-run) DRY_RUN=1 ;;
+    --graph) GRAPH=1 ;;
     --limit) LIMIT=$2; shift ;;
     --issue) ONLY=$2; shift ;;
     -h | --help) sed -n '2,/^set -/{/^#/s/^# \{0,1\}//p;}' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -83,7 +87,8 @@ while (($#)); do
   esac
   shift
 done
-readonly DRY_RUN LIMIT ONLY
+((!GRAPH || DRY_RUN)) || { echo "--graph needs --dry-run" >&2; exit 2; }
+readonly DRY_RUN GRAPH LIMIT ONLY
 
 ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) ||
   die "needs bash 4.4 or newer (this is $BASH_VERSION)"
@@ -199,12 +204,16 @@ declare -A PRIO_NOTE=()    # issue -> "high, from #N" for the dry-run output
 declare -A READY_LABELS=() # issue -> its labels, one per line
 CURRENT=""
 BASE=""
-BASE_PR=""   # the open PR that owns BASE, when it is not BASE_BRANCH
-ALSO_DEPS=() # the other open dependencies, already contained in BASE
+BASE_ISSUE=""   # the dependency whose branch is BASE, when it is not BASE_BRANCH
+ALSO_DEPS=()    # the other open dependencies, already contained in BASE
+CLOSED_DEPS=()  # the closed dependencies
+BLOCK_DEPS=()   # the dependencies behind BLOCK_REASON
 STACK_NOTE=""
 BLOCK_REASON=""
 DRY_RUNS="[]"
-declare -A DRY_BLOCKED=() # issue -> why it was last skipped
+declare -A DRY_BLOCKED=() # issue -> JSON of why it was last skipped
+declare -A DEP_INFO=()    # dependency -> JSON of its number, title, url and state
+declare -A DEP_PR=()      # dependency -> its open PR, when it had one before this run
 OPEN_PRS="[]"
 
 # Runs filter lib/$1 on stdin with the author allowlist.
@@ -286,17 +295,25 @@ resolve_base() {
   local n=$1 d pr p q ok i
   local -a parents=() parent_prs=() parent_issues=()
   BASE=$BASE_BRANCH
-  BASE_PR=""
+  BASE_ISSUE=""
   ALSO_DEPS=()
+  CLOSED_DEPS=()
+  BLOCK_DEPS=()
   STACK_NOTE=""
   BLOCK_REASON=""
   for d in $(issue_deps "$n"); do
-    [[ $(gh issue view "$d" --json state -q .state) == CLOSED ]] && continue
+    DEP_INFO[$d]=$(gh issue view "$d" --json number,title,url,state) || DEP_INFO[$d]="{}"
+    if [[ $(jq -r '.state // empty' <<<"${DEP_INFO[$d]}") == CLOSED ]]; then
+      CLOSED_DEPS+=("$d")
+      continue
+    fi
     pr=$(pr_for_issue "$d")
     if [[ -z $pr ]]; then
       BLOCK_REASON=$(dep_wait_reason "$d")
+      BLOCK_DEPS=("$d")
       return 1
     fi
+    [[ ${pr%% *} == "?" ]] || DEP_PR[$d]=${pr%% *}
     parent_prs+=("${pr%% *}")
     parents+=("${pr#* }")
     parent_issues+=("$d")
@@ -310,13 +327,14 @@ resolve_base() {
     done
     if ((ok)); then
       BASE=$p
-      BASE_PR=${parent_prs[$i]}
+      BASE_ISSUE=${parent_issues[$i]}
       ALSO_DEPS=("${parent_issues[@]:0:i}" "${parent_issues[@]:i+1}")
       STACK_NOTE="Stacked on #${parent_prs[$i]} (issue #${parent_issues[$i]}, branch \`$p\`)."
       return 0
     fi
   done
   BLOCK_REASON="unmerged dependencies on separate branches (${parents[*]}); merge one or stack them first"
+  BLOCK_DEPS=("${parent_issues[@]}")
   return 1
 }
 
@@ -355,10 +373,12 @@ process_issue() {
     log "    branch $branch <- $BASE${STACK_NOTE:+  ($STACK_NOTE)}"
     MADE[$n]="? $branch"
     BRANCH_BASE[$branch]=$BASE
-    DRY_RUNS=$(jq -c --argjson n "$n" --arg title "$title" --arg prio "${PRIO_NOTE[$n]:-medium}" \
-      --arg branch "$branch" --arg base "$BASE" --arg base_pr "${BASE_PR#\?}" \
-      '. + [{number: $n, $title, $prio, $branch, $base, $base_pr,
-             also: ($ARGS.positional | map(tonumber))}]' --args "${ALSO_DEPS[@]}" <<<"$DRY_RUNS")
+    DRY_RUNS=$(jq -c --argjson n "$n" --arg prio "${PRIO_NOTE[$n]:-medium}" --arg branch "$branch" \
+      --arg base "$BASE" --arg base_issue "$BASE_ISSUE" --arg also "${ALSO_DEPS[*]}" \
+      --arg closed "${CLOSED_DEPS[*]}" '
+      def nums: [splits(" +") | select(. != "") | tonumber];
+      . + [{number: $n, $prio, $branch, $base, base_issue: ($base_issue | nums | first),
+            also: ($also | nums), closed: ($closed | nums)}]' <<<"$DRY_RUNS")
     return 0
   fi
 
@@ -571,7 +591,10 @@ while :; do
       ((DRY_RUN)) || mark_blocked "$n" "$BLOCK_REASON"
     fi
     SEEN["blocked-$n"]=1
-    DRY_BLOCKED[$n]=$BLOCK_REASON
+    DRY_BLOCKED[$n]=$(jq -cn --argjson n "$n" --arg reason "$BLOCK_REASON" \
+      --arg waits "${BLOCK_DEPS[*]}" --arg closed "${CLOSED_DEPS[*]}" '
+      def nums: [splits(" +") | select(. != "") | tonumber];
+      {number: $n, $reason, waits: ($waits | nums), closed: ($closed | nums)}')
   done
   [[ -n $picked ]] || break
 
@@ -584,16 +607,26 @@ done
 
 log "done: $processed issue(s) processed"
 
+# Prints what the dry run found as the input of lib/dry-run-graph.jq.
+dry_run_plan() {
+  local n d blocked issues dep_prs
+  blocked=$(for n in "${!DRY_BLOCKED[@]}"; do
+    [[ -n ${SEEN[$n]:-} ]] || echo "${DRY_BLOCKED[$n]}"
+  done | jq -sc .)
+  issues=$({ printf '%s\n' "${DEP_INFO[@]}"; jq -c '.[] | {number, title, url}' <<<"$ready_json"; } |
+    jq -sc 'map(select(.number != null) | {key: (.number | tostring), value: .}) | from_entries')
+  dep_prs=$(for d in "${!DEP_PR[@]}"; do printf '%s\t%s\n' "$d" "${DEP_PR[$d]}"; done |
+    jq -Rnc '[inputs | split("\t") | {key: .[0], value: (.[1] | tonumber)}] | from_entries')
+  jq -n --arg base_branch "$BASE_BRANCH" --argjson runs "$DRY_RUNS" --argjson blocked "$blocked" \
+    --argjson issues "$issues" --argjson dep_prs "$dep_prs" \
+    --argjson prs "$(jq -c 'map({number, url, headRefName})' <<<"$OPEN_PRS")" \
+    '{$base_branch, $runs, $blocked, $issues, $dep_prs, $prs}'
+}
+
 if ((DRY_RUN)); then
-  for n in "${!DRY_BLOCKED[@]}"; do
-    [[ -n ${SEEN[$n]:-} ]] || printf '%s\t%s\n' "$n" "${DRY_BLOCKED[$n]}"
-  done |
-    jq -Rn --argjson runs "$DRY_RUNS" --argjson ready "$ready_json" --argjson prs "$OPEN_PRS" '
-      def issue($n): first($ready[] | select(.number == $n)) // {title: "#\($n)"};
-      def pr_url($n): first($prs[] | select(.number == ($n | tonumber? // -1)) | .url) // "";
-      [inputs | split("\t") as [$n, $why] | ($n | tonumber) as $n
-       | issue($n) | {number: $n, title, url, reason: $why}]
-      | {runs: $runs | map(issue(.number) as $i | . + {url: $i.url, base_url: pr_url(.base_pr)}),
-         blocked: sort_by(.number)}' |
-    jq -r -f "$LIB_DIR/dry-run-graph.jq"
+  if ((GRAPH)); then
+    dry_run_plan | jq -f "$LIB_DIR/dry-run-graph.jq"
+  else
+    dry_run_plan | jq -f "$LIB_DIR/dry-run-graph.jq" | jq -r -f "$LIB_DIR/dry-run-tree.jq"
+  fi
 fi

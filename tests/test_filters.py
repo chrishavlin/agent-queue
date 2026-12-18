@@ -255,34 +255,134 @@ def test_ai_attribution(line: str, is_ai: bool) -> None:
     assert rest == ("Subject\n\n" if is_ai else text)
 
 
-def graph(runs: list[dict[str, Any]], blocked: list[dict[str, Any]] | None = None) -> list[str]:
-    data = {"runs": runs, "blocked": blocked or []}
-    return run_jq("dry-run-graph.jq", json.dumps(data), "-r").splitlines()
-
-
 def planned(
-    number: int, base: str, prio: str = "medium", base_url: str = "", also: list[int] | None = None
+    number: int,
+    base: str = "main",
+    prio: str = "medium",
+    base_issue: int | None = None,
+    also: tuple[int, ...] = (),
+    closed: tuple[int, ...] = (),
 ) -> dict[str, Any]:
     return {
-        "title": f"t{number}",
-        "url": f"u{number}",
+        "number": number,
         "prio": prio,
         "branch": f"agents/{number}-t",
         "base": base,
-        "base_url": base_url,
-        "also": also or [],
+        "base_issue": base_issue,
+        "also": list(also),
+        "closed": list(closed),
     }
 
 
-def test_graph_hangs_stacked_runs_below_their_base() -> None:
-    runs = [
-        planned(1, "main", "high"),
-        planned(2, "agents/1-t", "high, from #3"),
-        planned(3, "agents/2-t", "high", also=[1]),
-        planned(4, "main", "low"),
-        planned(5, "agents/1-t"),
+def held(number: int, reason: str, *waits: int) -> dict[str, Any]:
+    return {"number": number, "reason": reason, "waits": list(waits), "closed": []}
+
+
+def plan(
+    runs: list[dict[str, Any]],
+    blocked: list[dict[str, Any]] | None = None,
+    states: dict[int, str] | None = None,
+    dep_prs: dict[int, int] | None = None,
+) -> dict[str, Any]:
+    """Input of lib/dry-run-graph.jq; issue N is titled tN with link uN."""
+    numbers = {r["number"] for r in runs} | {b["number"] for b in blocked or []}
+    numbers |= set(states or {}) | set(dep_prs or {})
+    issues = {str(n): {"number": n, "title": f"t{n}", "url": f"u{n}"} for n in numbers}
+    for n, state in (states or {}).items():
+        issues[str(n)]["state"] = state
+    prs = [
+        {"number": pr, "url": f"pr{pr}", "headRefName": f"agents/{n}-old"}
+        for n, pr in (dep_prs or {}).items()
     ]
-    assert graph(runs) == [
+    return {
+        "base_branch": "main",
+        "runs": runs,
+        "blocked": blocked or [],
+        "issues": issues,
+        "dep_prs": {str(n): pr for n, pr in (dep_prs or {}).items()},
+        "prs": prs,
+    }
+
+
+def build_graph(data: dict[str, Any]) -> dict[str, Any]:
+    return json.loads(run_jq("dry-run-graph.jq", json.dumps(data)))
+
+
+def tree(data: dict[str, Any]) -> list[str]:
+    graph = run_jq("dry-run-graph.jq", json.dumps(data))
+    return run_jq("dry-run-tree.jq", graph, "-r").splitlines()
+
+
+def test_graph_is_node_link_with_every_dependency() -> None:
+    data = plan(
+        [
+            planned(1, closed=(9,)),
+            planned(2, "agents/1-t", base_issue=1),
+            planned(3, "agents/2-t", base_issue=2, also=(1,)),
+            planned(4, "agents/5-old", base_issue=5),
+        ],
+        [held(6, "blocked by failed #7", 7)],
+        states={9: "CLOSED", 7: "OPEN"},
+        dep_prs={5: 50},
+    )
+    graph = build_graph(data)
+    assert {k: graph[k] for k in ("version", "directed", "multigraph")} == {
+        "version": 1,
+        "directed": True,
+        "multigraph": False,
+    }
+    edges = {(e["source"], e["target"], e["kind"]) for e in graph["edges"]}
+    assert edges == {
+        ("#1", "main", "base"),
+        ("#1", "#9", "depends"),
+        ("#2", "#1", "base"),
+        ("#3", "#2", "base"),
+        ("#3", "#1", "depends"),
+        ("#4", "#5", "base"),
+        ("#6", "#7", "waits"),
+    }
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    assert {i: n["kind"] for i, n in nodes.items()} == {
+        "#1": "run",
+        "#2": "run",
+        "#3": "run",
+        "#4": "run",
+        "#6": "blocked",
+        "#5": "dependency",
+        "#7": "dependency",
+        "#9": "dependency",
+        "main": "branch",
+    }
+    assert [nodes[f"#{n}"]["step"] for n in (1, 2, 3, 4)] == [1, 2, 3, 4]
+    assert nodes["#6"]["reason"] == "blocked by failed #7"
+    assert nodes["#9"]["state"] == "closed"
+    assert nodes["#7"]["state"] == "open"
+    assert (
+        nodes["#5"].items()
+        >= {
+            "state": "open PR",
+            "pr": 50,
+            "pr_url": "pr50",
+            "branch": "agents/5-old",
+        }.items()
+    )
+
+
+def test_graph_names_unknown_dependencies_by_number() -> None:
+    data = plan([], [held(6, "waiting on #8", 8)])
+    (dep,) = [n for n in build_graph(data)["nodes"] if n["kind"] == "dependency"]
+    assert dep.items() >= {"id": "#8", "title": "#8", "url": "", "state": "open"}.items()
+
+
+def test_tree_hangs_stacked_runs_below_their_base() -> None:
+    runs = [
+        planned(1, prio="high", closed=(9,)),
+        planned(2, "agents/1-t", "high, from #3", base_issue=1),
+        planned(3, "agents/2-t", "high", base_issue=2, also=(1,)),
+        planned(4, prio="low"),
+        planned(5, "agents/1-t", base_issue=1),
+    ]
+    assert tree(plan(runs, states={9: "CLOSED"})) == [
         "Plan: 5 to run, 0 blocked",
         "",
         "main",
@@ -294,10 +394,13 @@ def test_graph_hangs_stacked_runs_below_their_base() -> None:
     ]
 
 
-def test_graph_roots_existing_pr_branches_and_lists_blocked() -> None:
-    runs = [planned(7, "agents/6-old", base_url="pr20"), planned(8, "main")]
-    blocked = [{"title": "t9", "url": "u9", "reason": "waiting on #6, which is queued"}]
-    assert graph(runs, blocked) == [
+def test_tree_roots_existing_pr_branches_and_lists_blocked() -> None:
+    data = plan(
+        [planned(7, "agents/6-old", base_issue=6), planned(8)],
+        [held(9, "waiting on #6, which is queued", 6)],
+        dep_prs={6: 20},
+    )
+    assert tree(data) == [
         "Plan: 2 to run, 1 blocked",
         "",
         "agents/6-old (PR pr20)",
@@ -310,5 +413,5 @@ def test_graph_roots_existing_pr_branches_and_lists_blocked() -> None:
     ]
 
 
-def test_graph_with_nothing_to_run() -> None:
-    assert graph([]) == ["Plan: 0 to run, 0 blocked", ""]
+def test_tree_with_nothing_to_run() -> None:
+    assert tree(plan([])) == ["Plan: 0 to run, 0 blocked", ""]
