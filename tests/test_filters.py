@@ -261,15 +261,15 @@ def graph(runs: list[dict[str, Any]], blocked: list[dict[str, Any]] | None = Non
 
 
 def planned(
-    number: int, base: str, prio: str = "medium", base_pr: str = "", also: list[int] | None = None
+    number: int, base: str, prio: str = "medium", base_url: str = "", also: list[int] | None = None
 ) -> dict[str, Any]:
     return {
-        "number": number,
         "title": f"t{number}",
+        "url": f"u{number}",
         "prio": prio,
         "branch": f"agents/{number}-t",
         "base": base,
-        "base_pr": base_pr,
+        "base_url": base_url,
         "also": also or [],
     }
 
@@ -286,27 +286,27 @@ def test_graph_hangs_stacked_runs_below_their_base() -> None:
         "Plan: 5 to run, 0 blocked",
         "",
         "main",
-        "├─ 1. #1 t1  [high]",
-        "│  ├─ 2. #2 t2  [high, from #3]",
-        "│  │  └─ 3. #3 t3  [high]  (also needs #1)",
-        "│  └─ 5. #5 t5",
-        "└─ 4. #4 t4  [low]",
+        "├─ 1. t1 (PR u1)  [high]",
+        "│  ├─ 2. t2 (PR u2)  [high, from #3]",
+        "│  │  └─ 3. t3 (PR u3)  [high]  (also needs #1)",
+        "│  └─ 5. t5 (PR u5)",
+        "└─ 4. t4 (PR u4)  [low]",
     ]
 
 
 def test_graph_roots_existing_pr_branches_and_lists_blocked() -> None:
-    runs = [planned(7, "agents/6-old", base_pr="20"), planned(8, "main")]
-    blocked = [{"number": 9, "title": "t9", "reason": "waiting on #6, which is queued"}]
+    runs = [planned(7, "agents/6-old", base_url="pr20"), planned(8, "main")]
+    blocked = [{"title": "t9", "url": "u9", "reason": "waiting on #6, which is queued"}]
     assert graph(runs, blocked) == [
         "Plan: 2 to run, 1 blocked",
         "",
-        "agents/6-old  (PR #20)",
-        "└─ 1. #7 t7",
+        "agents/6-old (PR pr20)",
+        "└─ 1. t7 (PR u7)",
         "main",
-        "└─ 2. #8 t8",
+        "└─ 2. t8 (PR u8)",
         "",
         "Blocked:",
-        "✗ #9 t9: waiting on #6, which is queued",
+        "✗ t9 (PR u9): waiting on #6, which is queued",
     ]
 
 

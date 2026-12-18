@@ -254,7 +254,7 @@ dep_wait_reason() {
 
 refresh_prs() {
   OPEN_PRS=$(gh pr list --state open --limit 200 \
-    --json number,headRefName,closingIssuesReferences,author,isCrossRepository |
+    --json number,url,headRefName,closingIssuesReferences,author,isCrossRepository |
     allow_jq allowed-prs.jq)
 }
 
@@ -540,7 +540,7 @@ while :; do
   git -C "$MAIN_ROOT" fetch --quiet --prune origin
   refresh_prs
   ready_json=$(gh issue list --state open --label "$LABEL_READY" --limit 100 \
-    --json number,title,labels,body,author | allow_jq allowed-issues.jq)
+    --json number,title,url,labels,body,author | allow_jq allowed-issues.jq)
   while IFS=$'\t' read -r num login; do
     [[ -n ${SEEN["author-$num"]:-} ]] && continue
     SEEN["author-$num"]=1
@@ -588,9 +588,12 @@ if ((DRY_RUN)); then
   for n in "${!DRY_BLOCKED[@]}"; do
     [[ -n ${SEEN[$n]:-} ]] || printf '%s\t%s\n' "$n" "${DRY_BLOCKED[$n]}"
   done |
-    jq -Rn --argjson runs "$DRY_RUNS" --argjson ready "$ready_json" '
-      [inputs | split("\t") | (.[0] | tonumber) as $n
-       | {number: $n, title: (first($ready[] | select(.number == $n) | .title) // ""), reason: .[1]}]
-      | {runs: $runs, blocked: sort_by(.number)}' |
+    jq -Rn --argjson runs "$DRY_RUNS" --argjson ready "$ready_json" --argjson prs "$OPEN_PRS" '
+      def issue($n): first($ready[] | select(.number == $n)) // {title: "#\($n)"};
+      def pr_url($n): first($prs[] | select(.number == ($n | tonumber? // -1)) | .url) // "";
+      [inputs | split("\t") as [$n, $why] | ($n | tonumber) as $n
+       | issue($n) | {number: $n, title, url, reason: $why}]
+      | {runs: $runs | map(issue(.number) as $i | . + {url: $i.url, base_url: pr_url(.base_pr)}),
+         blocked: sort_by(.number)}' |
     jq -r -f "$LIB_DIR/dry-run-graph.jq"
 fi
