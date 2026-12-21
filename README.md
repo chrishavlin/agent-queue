@@ -46,6 +46,16 @@ agent-queue --limit 1
 agent-queue --issue 12
 ```
 
+A dry run ends with the plan drawn as a tree: each issue sits below the branch it would start
+from, numbered in run order, and the issues it cannot run yet are listed with the reason.
+
+For a picture of the whole dependency graph, `--graph` prints the plan as JSON instead (a networkx
+node-link graph). `scripts/dag_viz.py` turns it into an interactive HTML page; it needs only `uv`:
+
+```shell
+agent-queue --dry-run --graph | /path/to/agent-queue/scripts/dag_viz.py --open
+```
+
 `agent-queue --help` describes priorities and the environment variables. Logs go to `.agent-runs/`
 and worktrees to `.claude/worktrees/`, both in the project's main checkout and ignored by git.
 

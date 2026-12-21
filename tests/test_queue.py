@@ -168,6 +168,7 @@ def issue(number: int, author: str = "me", body: str = "The spec.") -> dict[str,
     return {
         "number": number,
         "title": f"Task {number}",
+        "url": f"https://example.com/issues/{number}",
         "body": body,
         "state": "OPEN",
         "labels": [{"name": "agents: ready"}],
@@ -231,13 +232,63 @@ def test_strangers_issues_are_skipped(box: Sandbox) -> None:
 
 @needs_linux
 def test_dry_run_changes_nothing_and_stacks(box: Sandbox) -> None:
-    box.issues(issue(1), issue(2, body="- **Depends on** #1"))
+    unqueued = issue(4) | {"labels": []}
+    box.issues(
+        issue(1), issue(2, body="- **Depends on** #1"), issue(3, body="Depends on #4"), unqueued
+    )
     before = box.state.read_text()
     code, out = box.run("--dry-run", cwd=box.repo / ".agent-queue")
     assert code == 0, out
     assert "agents/2-task-2 <- agents/1-task-1" in out
+    tree = (
+        "main\n└─ 1. Task 1 (PR https://example.com/issues/1)\n"
+        "   └─ 2. Task 2 (PR https://example.com/issues/2)\n"
+    )
+    assert tree in out
+    assert "✗ Task 3 (PR https://example.com/issues/3): waiting on #4, which is open" in out
     assert json.loads(box.state.read_text()) == json.loads(before)
     assert not (box.repo / ".agent-runs").exists()
+
+
+@needs_linux
+def test_dry_run_graph_prints_every_dependency(box: Sandbox) -> None:
+    closed = issue(5) | {"labels": [], "state": "CLOSED"}
+    unqueued = issue(4) | {"labels": []}
+    box.issues(
+        issue(1, body="Depends on #5"),
+        issue(2, body="Depends on #1"),
+        issue(3, body="Depends on #4"),
+        unqueued,
+        closed,
+    )
+    result = subprocess.run(
+        [box.command, "--dry-run", "--graph"],
+        cwd=box.repo,
+        env=box.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    graph = json.loads(result.stdout)
+    assert graph["version"] == 1
+    edges = {(e["source"], e["target"], e["kind"]) for e in graph["edges"]}
+    assert edges == {
+        ("#1", "main", "base"),
+        ("#1", "#5", "depends"),
+        ("#2", "#1", "base"),
+        ("#3", "#4", "waits"),
+    }
+    kinds = {n["id"]: (n["kind"], n.get("state")) for n in graph["nodes"]}
+    assert kinds["#3"] == ("blocked", None)
+    assert kinds["#4"] == ("dependency", "open")
+    assert kinds["#5"] == ("dependency", "closed")
+
+
+def test_graph_needs_dry_run(box: Sandbox) -> None:
+    code, out = box.run("--graph")
+    assert code == 2
+    assert "--graph needs --dry-run" in out
 
 
 @needs_linux
